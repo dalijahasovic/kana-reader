@@ -3,73 +3,65 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LineCheck defect detection</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&display=swap">
+<title>KanaReader handwriting reader</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
-<header>
-  <h1>LineCheck</h1>
-  <p>A camera inspects metal parts on a factory line. It was only shown good parts, never a defect, and it finds the bad ones by itself.</p>
-</header>
+<div class="desk">
+  <header>
+    <h1>KanaReader</h1>
+    <p>Write a Japanese letter with your mouse or finger. A small neural network, built from zero, tells you which one it is.</p>
+  </header>
 
-<canvas id="belt" role="img" aria-label="Metal parts move along a belt, pass under a camera, and defective parts are pushed off"></canvas>
+  <section class="writing" aria-label="Writing">
+    <div class="sheet">
+      <p class="task">Write <strong id="sound"></strong></p>
+      <canvas id="paper" role="img" aria-label="Square for writing one letter"></canvas>
+      <div class="buttons">
+        <button id="clear" type="button">Clear</button>
+        <button id="undo" type="button">Undo stroke</button>
+        <button id="show" type="button">Show me how</button>
+      </div>
+    </div>
+
+    <div class="answer" aria-live="polite">
+      <p>The network reads</p>
+      <div class="big"><span id="guess" lang="ja"></span><span id="stamp" hidden>Correct</span></div>
+      <p id="message"></p>
+      <ol id="bars"></ol>
+      <button id="next" type="button">Next letter</button>
+    </div>
+  </section>
+</div>
 
 <main>
-  <section class="numbers" aria-label="Results">
-    <div><b id="inspected">0</b><span>parts inspected</span></div>
-    <div><b id="caught">0 of 0</b><span>defects caught</span></div>
-    <div><b id="missed">0</b><span>defects missed</span></div>
-    <div><b id="alarms">0</b><span>false alarms</span></div>
-  </section>
-
-  <section class="controls" aria-label="Controls">
-    <button id="run" type="button">Pause line</button>
-    <label>Belt speed <output id="speedText"></output>
-      <input id="speed" type="range" min="1" max="10" value="4"></label>
-    <label>Defect rate <output id="rateText"></output>
-      <input id="rate" type="range" min="0" max="100" step="5" value="40"></label>
-    <label>Strictness <output id="strictText"></output>
-      <input id="strict" type="range" min="50" max="200" step="5" value="100"></label>
-    <label>Training parts <output id="trainText"></output>
-      <input id="train" type="range" min="3" max="120" value="60"></label>
-  </section>
-
   <section>
-    <h2>Try to fool it</h2>
-    <p>Draw a scratch on the part with your mouse or finger. The line stops and the detector checks your drawing right away.</p>
-    <div class="views">
-      <figure>
-        <canvas id="camera" width="240" height="120"></canvas>
-        <figcaption><strong id="verdict">Waiting for a part</strong> What the camera sees</figcaption>
-      </figure>
-      <figure>
-        <canvas id="learned" width="240" height="120"></canvas>
-        <figcaption>What it learned: the average good part</figcaption>
-      </figure>
-      <figure>
-        <canvas id="map" width="240" height="120"></canvas>
-        <figcaption>How unusual each pixel is. Red is above the limit</figcaption>
-      </figure>
+    <h2><span id="done"></span> of 46 letters written</h2>
+    <p>Choose any letter to practise it. A red circle means the network has read it correctly from your hand.</p>
+    <div id="table"></div>
+  </section>
+
+  <section class="inside">
+    <div>
+      <h2>What the network sees</h2>
+      <p>Your letter is moved to the middle, scaled and turned into 28 × 28 pixels. These 784 numbers are the only thing the network gets.</p>
     </div>
-    <button id="clean" type="button">Give me a clean part</button>
+    <canvas id="pixels" width="28" height="28" role="img" aria-label="Your letter as 28 by 28 pixels"></canvas>
+    <ol class="steps">
+      <li><strong>784 inputs.</strong> One number for every pixel, from 0 (empty) to 1 (ink).</li>
+      <li><strong>100 hidden neurons.</strong> Each one learned to react to its own pattern of lines.</li>
+      <li><strong>46 outputs.</strong> One chance for every letter. The biggest chance wins.</li>
+    </ol>
   </section>
 
-  <section>
-    <h2>How it decides</h2>
-    <ol>
-      <li><strong>Learn.</strong> For every pixel, remember the usual brightness and how much it normally changes.</li>
-      <li><strong>Compare.</strong> Measure how far each pixel of a new part is from normal.</li>
-      <li><strong>Set the limit.</strong> Check other good parts, take the biggest difference a good part can have and add 25% for safety.</li>
-      <li><strong>Find regions.</strong> Join unusual pixels that touch and put a box around them. No boxes means the part is good.</li>
-    </ol>
-    <p class="note">The parts and the camera are simulated, so the correct answer is always known and every mistake is counted. Plain JavaScript, no libraries.</p>
-  </section>
+  <p class="note">It learned from one drawing of each letter, bent in 920,000 different ways. Letter shapes: <a href="https://kanjivg.tagaini.net">KanjiVG</a> by Ulrich Apel, CC BY-SA 3.0. Plain JavaScript, no libraries.</p>
 </main>
 
-<script src="part.js"></script>
-<script src="detector.js"></script>
+<script src="letters.js"></script>
+<script src="weights.js"></script>
+<script src="network.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

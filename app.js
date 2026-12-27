@@ -1,211 +1,202 @@
-// app.js - the factory line: moves the parts, calls the detector, draws the page.
+// app.js - the page: writing on the paper, asking the network, keeping score.
 const $ = (id) => document.getElementById(id);
-const random = makeRandom(Date.now());
-const belt = $("belt").getContext("2d");
-const count = { inspected: 0, defects: 0, caught: 0, alarms: 0 };
+const network = openNetwork(WEIGHTS);
+const paper = $("paper");
+const pen = paper.getContext("2d");
+const PAPER = 109;               // the paper is a 109 x 109 square, like the drawings in letters.js
 
-let model;             // what the detector has learned
-let line = [];         // parts that are on the belt now
-let current = null;    // the part shown in the "Try to fool it" section
-let running = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+let strokes = [];                // everything written on the paper
+let drawing = false;             // is the pen on the paper right now?
+let target = 0;                  // the letter you should write
+let example = 0;                 // counts the "Show me how" animations, so a new one stops the old one
+let done = loadDone();           // letters that were read correctly
 
-// ---------- Learning ----------
+// ---------- Remembering the progress in this browser ----------
 
-function train() {
-  const goodPictures = (n) => Array.from({ length: n }, () => makePart(random).pixels);
-  model = learn(goodPictures(Number($("train").value)));
-  setLimit(model, goodPictures(60));
-  paint($("learned"), model.mean, (v) => [v, v, v]);
+function loadDone() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem("kana-done")) || []);
+  } catch {
+    return new Set();
+  }
 }
 
-// ---------- Drawing pictures ----------
+function saveDone() {
+  try {
+    localStorage.setItem("kana-done", JSON.stringify([...done]));
+  } catch {
+    // The browser does not allow saving. The page still works, it only forgets the score.
+  }
+}
 
-// Paints a list of numbers on a canvas. The color function turns a number into [red, green, blue, alpha].
-function paint(canvas, numbers, color) {
-  const context = canvas.getContext("2d");
-  const image = context.createImageData(WIDTH, HEIGHT);
-  numbers.forEach((n, i) => {
-    const [r, g, b, a = 255] = color(n);
-    image.data.set([r, g, b, a], i * 4);
+// ---------- Drawing the paper ----------
+
+function drawPaper() {
+  const size = paper.clientWidth * (window.devicePixelRatio || 1);
+  if (paper.width !== Math.round(size)) paper.width = paper.height = Math.round(size);
+  pen.setTransform(paper.width / PAPER, 0, 0, paper.width / PAPER, 0, 0);
+  pen.clearRect(0, 0, PAPER, PAPER);
+
+  // The red helping lines of a Japanese school notebook.
+  pen.strokeStyle = "#f0a99f";
+  pen.lineWidth = 0.4;
+  pen.setLineDash([2, 2]);
+  pen.beginPath();
+  pen.moveTo(PAPER / 2, 0);
+  pen.lineTo(PAPER / 2, PAPER);
+  pen.moveTo(0, PAPER / 2);
+  pen.lineTo(PAPER, PAPER / 2);
+  pen.stroke();
+  pen.setLineDash([]);
+
+  pen.strokeStyle = "#14171f";
+  pen.lineWidth = 5;
+  pen.lineCap = pen.lineJoin = "round";
+  for (const s of strokes) {
+    pen.beginPath();
+    pen.moveTo(s[0], s[1]);
+    for (let i = 2; i < s.length - 2; i += 2) {            // round curves instead of sharp corners
+      pen.quadraticCurveTo(s[i], s[i + 1], (s[i] + s[i + 2]) / 2, (s[i + 1] + s[i + 3]) / 2);
+    }
+    pen.lineTo(s[s.length - 2], s[s.length - 1]);
+    pen.stroke();
+  }
+}
+
+// ---------- Asking the network ----------
+
+function read(isExample = false) {
+  drawPaper();
+  $("stamp").hidden = true;
+  const picture = strokes.length ? toPicture(strokes) : new Float32Array(SIZE * SIZE);
+  drawPixels(picture);
+
+  if (!strokes.length) {
+    $("guess").textContent = "?";
+    $("message").textContent = "The paper is empty.";
+    $("bars").innerHTML = "";
+    return;
+  }
+
+  const guesses = recognise(strokes, network);
+  const best = LETTERS[guesses[0].letter];
+  const percent = (chance) => Math.round(chance * 100) + "%";
+  $("guess").textContent = best.char;
+  $("message").textContent = `“${best.sound}”, ${percent(guesses[0].chance)} sure`;
+  $("bars").innerHTML = guesses.slice(0, 4).map((g) =>
+    `<li><span lang="ja">${LETTERS[g.letter].char} ${LETTERS[g.letter].sound}</span>` +
+    `<i style="width:${Math.max(1, g.chance * 100)}%"></i><b>${percent(g.chance)}</b></li>`).join("");
+
+  if (!isExample && !drawing && guesses[0].letter === target && guesses[0].chance > 0.6) {
+    $("stamp").hidden = false;
+    done.add(target);
+    saveDone();
+    drawTable();
+  }
+}
+
+function drawPixels(picture) {
+  const context = $("pixels").getContext("2d");
+  const image = context.createImageData(SIZE, SIZE);
+  picture.forEach((ink, i) => {
+    const gray = 255 - ink * 235;
+    image.data.set([gray, gray, gray, 255], i * 4);
   });
   context.putImageData(image, 0, 0);
 }
 
-function unusualColor(difference, limit) {
-  if (difference > limit) return [235, 50, 40];
-  const t = difference / limit;
-  return [38 + 217 * t, 38 + 192 * t, 38 * (1 - t)];     // dark = normal, yellow = close to the limit
+// ---------- The table and the chosen letter ----------
+
+function drawTable() {
+  $("done").textContent = done.size;
+  $("table").innerHTML = LETTERS.map((letter, i) => {
+    const look = [i === target ? "now" : "", done.has(i) ? "done" : ""].join(" ");
+    return `<button type="button" class="${look}" data-letter="${i}">` +
+      `<span lang="ja">${letter.char}</span><small>${letter.sound}</small></button>`;
+  }).join("");
 }
 
-function drawBoxes(context, regions) {
-  context.strokeStyle = "#eb3228";
-  context.lineWidth = 2;
-  for (const r of regions) {
-    context.strokeRect(r.left - 4, r.top - 4, r.right - r.left + 9, r.bottom - r.top + 9);
+function choose(letter) {
+  example++;
+  target = letter;
+  strokes = [];
+  $("sound").textContent = `“${LETTERS[target].sound}”`;
+  drawTable();
+  read();
+}
+
+// Writes the chosen letter slowly, in the correct order of strokes.
+async function showHow() {
+  const mine = ++example;
+  const quick = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  strokes = [];
+  for (const stroke of LETTERS[target].strokes) {
+    strokes.push([]);
+    for (let i = 0; i < stroke.length; i += 2) {
+      if (mine !== example) return;                    // somebody started writing
+      strokes[strokes.length - 1].push(stroke[i], stroke[i + 1]);
+      if (!quick) {
+        drawPaper();
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      }
+    }
   }
+  if (mine === example) read(true);
 }
 
-// Shows one part in detail: the camera picture, the verdict and the map of unusual pixels.
-function show(part) {
-  current = part;
-  const result = inspect(part.pixels, model, $("strict").value / 100);
-  paint($("camera"), part.pixels, (v) => [v, v, v]);
-  drawBoxes($("camera").getContext("2d"), result.regions);
-  paint($("map"), result.difference, (d) => unusualColor(d, result.limit));
-  $("verdict").textContent = result.good ? "Good part" : "Defect found";
-  $("verdict").className = result.good ? "good" : "bad";
-  return result;
+// ---------- Mouse, finger and buttons ----------
+
+function position(event) {
+  const box = paper.getBoundingClientRect();
+  return [(event.clientX - box.left) / box.width * PAPER, (event.clientY - box.top) / box.height * PAPER];
 }
 
-// ---------- The belt ----------
+let showingExample = false;
 
-function newPart(x) {
-  const hasDefect = random() * 100 < $("rate").value;
-  const type = DEFECT_TYPES[Math.floor(random() * DEFECT_TYPES.length)];
-  const part = makePart(random, hasDefect ? type : null);
-  part.picture = document.createElement("canvas");
-  part.picture.width = WIDTH;
-  part.picture.height = HEIGHT;
-  paint(part.picture, part.pixels, (v) => [v, v, v, (v - 60) * 6]);   // the dark belt becomes transparent
-  return Object.assign(part, { x, fall: 0, result: null });
-}
-
-function inspectOnLine(part) {
-  part.result = show(part);
-  count.inspected++;
-  if (part.defect) count.defects++;
-  if (part.defect && !part.result.good) count.caught++;
-  if (!part.defect && !part.result.good) count.alarms++;
-  $("inspected").textContent = count.inspected;
-  $("caught").textContent = `${count.caught} of ${count.defects}`;
-  $("missed").textContent = count.defects - count.caught;
-  $("alarms").textContent = count.alarms;
-}
-
-function sizes() {
-  const width = $("belt").clientWidth, height = $("belt").clientHeight;
-  const partWidth = Math.min(300, width * 0.42, height * 0.85);
-  return { width, height, partWidth, partHeight: partWidth / 2, gap: partWidth * 1.25, middle: height * 0.5 };
-}
-
-function moveLine(seconds) {
-  const s = sizes();
-  const step = Math.min(seconds, 0.05) * $("speed").value * 45;
-  for (const part of line) {
-    part.x += step;
-    if (!part.result && part.x >= s.width / 2) inspectOnLine(part);
-    if (part.result && !part.result.good && part.x > s.width / 2 + s.partWidth * 0.75) part.fall += step * 1.6;
-  }
-  line = line.filter((part) => part.x < s.width + s.partWidth && part.fall < s.height);
-  if (line.length === 0 || line[line.length - 1].x > s.gap - s.partWidth / 2) {
-    const last = line.length ? line[line.length - 1].x : 0;
-    line.push(newPart(last - s.gap));
-  }
-}
-
-function drawLine() {
-  const s = sizes();
-  const sharp = window.devicePixelRatio || 1;
-  $("belt").width = s.width * sharp;
-  $("belt").height = s.height * sharp;
-  belt.scale(sharp, sharp);
-
-  // The floor, then the belt with its two rails.
-  const beltTop = s.middle - s.partHeight * 0.62, beltHeight = s.partHeight * 1.24;
-  belt.fillStyle = "#d8d8d4";
-  belt.fillRect(0, 0, s.width, s.height);
-  belt.fillStyle = "#262626";
-  belt.fillRect(0, beltTop, s.width, beltHeight);
-  belt.fillStyle = "#8f8f89";
-  belt.fillRect(0, beltTop - 6, s.width, 6);
-  belt.fillRect(0, beltTop + beltHeight, s.width, 6);
-
-  for (const part of line) {
-    const left = part.x - s.partWidth / 2, top = s.middle - s.partHeight / 2 + part.fall;
-    belt.drawImage(part.picture, left, top, s.partWidth, s.partHeight);
-    if (!part.result) continue;
-    belt.save();
-    belt.translate(left, top);
-    belt.scale(s.partWidth / WIDTH, s.partWidth / WIDTH);
-    drawBoxes(belt, part.result.regions);
-    belt.restore();
-    belt.font = "700 16px 'Hanken Grotesk', system-ui, sans-serif";
-    belt.textAlign = "center";
-    belt.fillStyle = part.result.good ? "#0b7a3e" : "#c8201a";
-    if (part.fall === 0) belt.fillText(part.result.good ? "Good" : "Defect", part.x, beltTop - 26);
-  }
-
-  // The yellow camera frame in the middle.
-  const frame = s.partWidth * 1.12;
-  belt.strokeStyle = "#ffe600";
-  belt.lineWidth = 8;
-  belt.strokeRect(s.width / 2 - frame / 2, beltTop - 10, frame, beltHeight + 20);
-}
-
-let lastTime = 0;
-function tick(time) {
-  if (running) moveLine((time - lastTime) / 1000);
-  lastTime = time;
-  drawLine();
-  requestAnimationFrame(tick);
-}
-
-function setRunning(value) {
-  running = value;
-  $("run").textContent = running ? "Pause line" : "Start line";
-}
-
-// ---------- Drawing your own defect ----------
-
-let pen = null;
-
-function penPosition(event) {
-  const box = $("camera").getBoundingClientRect();
-  return [(event.clientX - box.left) * WIDTH / box.width, (event.clientY - box.top) * HEIGHT / box.height];
-}
-
-$("camera").addEventListener("pointerdown", (event) => {
-  setRunning(false);
-  $("camera").setPointerCapture(event.pointerId);
-  pen = penPosition(event);
-  current = { pixels: current.pixels.slice() };      // work on a copy, not on the part from the belt
+paper.addEventListener("pointerdown", (event) => {
+  if (showingExample) strokes = [];                    // the first touch removes the example
+  showingExample = false;
+  example++;
+  drawing = true;
+  paper.setPointerCapture(event.pointerId);
+  strokes.push(position(event));
+  drawPaper();
 });
 
-$("camera").addEventListener("pointermove", (event) => {
-  if (!pen) return;
-  const next = penPosition(event);
-  current.pixels.forEach((value, i) => {
-    const d = distanceToLine(i % WIDTH, Math.floor(i / WIDTH), ...pen, ...next);
-    if (d < 1.2) current.pixels[i] = Math.min(value, 110);
+paper.addEventListener("pointermove", (event) => {
+  if (!drawing) return;
+  strokes[strokes.length - 1].push(...position(event));
+  read();
+});
+
+for (const name of ["pointerup", "pointercancel"]) {
+  paper.addEventListener(name, () => {
+    if (!drawing) return;
+    drawing = false;
+    read();
   });
-  pen = next;
-  show(current);
-});
-
-for (const name of ["pointerup", "pointercancel"]) $("camera").addEventListener(name, () => { pen = null; });
-
-// ---------- Buttons and sliders ----------
-
-$("run").addEventListener("click", () => setRunning(!running));
-$("clean").addEventListener("click", () => { setRunning(false); show(makePart(random)); });
-
-function showSettings() {
-  $("speedText").textContent = $("speed").value;
-  $("rateText").textContent = $("rate").value + "%";
-  $("strictText").textContent = $("strict").value + "%";
-  $("trainText").textContent = $("train").value;
 }
 
-for (const id of ["speed", "rate", "strict", "train"]) $(id).addEventListener("input", showSettings);
-$("strict").addEventListener("input", () => show(current));
-$("train").addEventListener("change", () => { train(); show(current); });
+$("clear").addEventListener("click", () => { example++; showingExample = false; strokes = []; read(); });
+$("undo").addEventListener("click", () => { example++; strokes.pop(); read(showingExample); });
+$("show").addEventListener("click", () => { showingExample = true; showHow(); });
+$("next").addEventListener("click", () => {
+  showingExample = false;
+  let next = (target + 1) % LETTERS.length;
+  while (done.has(next) && done.size < LETTERS.length) next = (next + 1) % LETTERS.length;
+  choose(next);
+});
+$("table").addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  showingExample = false;
+  choose(Number(button.dataset.letter));
+  paper.scrollIntoView({ block: "center" });
+});
+window.addEventListener("resize", drawPaper);
 
-// ---------- Start ----------
+// ---------- Start: show how to write the first letter ----------
 
-showSettings();
-train();
-const start = sizes();
-for (let x = start.width / 2 - start.gap * 0.2; x > -start.gap; x -= start.gap) line.push(newPart(x));
-show(line[0]);
-setRunning(running);
-requestAnimationFrame((time) => { lastTime = time; tick(time); });
+choose(0);
+showingExample = true;
+showHow();

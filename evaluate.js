@@ -1,49 +1,33 @@
-// evaluate.js - measures how well the detector works. Run it with:  node evaluate.js
-// It takes about half a minute, because it makes and checks thousands of parts.
-const { makeRandom, makePart, DEFECT_TYPES } = require("./part.js");
-const { learn, setLimit, inspect } = require("./detector.js");
+// evaluate.js - measures how well the network reads. Run it with:  node evaluate.js
+const { LETTERS } = require("./letters.js");
+const { WEIGHTS } = require("./weights.js");
+const { TEST_FONTS } = require("./test-letters.js");
+const { recognise, openNetwork } = require("./network.js");
+const { makeRandom, writeByHand } = require("./train.js");
 
+const network = openNetwork(WEIGHTS);
+
+// Test 1: new bent versions of the drawings it learned from.
 const random = makeRandom(2027);
-const goodPictures = (n) => Array.from({ length: n }, () => makePart(random).pixels);
-
-function trainModel() {
-  const model = learn(goodPictures(60));
-  setLimit(model, goodPictures(60));
-  return model;
+let correct = 0;
+for (let i = 0; i < 4600; i++) {
+  const answer = i % LETTERS.length;
+  if (recognise(writeByHand(LETTERS[answer].strokes, random), network)[0].letter === answer) correct++;
 }
+console.log(`Bent versions of the learned drawings: ${correct} of 4600 correct (${(correct / 46).toFixed(1)}%)\n`);
 
-// Is at least one box on the real place of the defect?
-function located(result, defect) {
-  const m = defect.size + 2;
-  return result.regions.some((r) =>
-    r.left <= defect.x + m && r.right >= defect.x - m && r.top <= defect.y + m && r.bottom >= defect.y - m);
+// Test 2: 14 fonts it has never seen. This is much harder.
+let first = 0, topThree = 0, total = 0;
+for (const [font, letters] of Object.entries(TEST_FONTS)) {
+  let good = 0;
+  letters.forEach((strokes, answer) => {
+    const guesses = recognise(strokes, network);
+    if (guesses[0].letter === answer) good++;
+    if (guesses.slice(0, 3).some((g) => g.letter === answer)) topThree++;
+    total++;
+  });
+  first += good;
+  console.log(`${font.padEnd(16)} ${good} of ${letters.length}`);
 }
-
-console.log("Trained on 60 good parts, limit set on 60 more. It was never shown a defect.\n");
-const model = trainModel();
-
-let falseAlarms = 0;
-for (let i = 0; i < 1000; i++) if (!inspect(makePart(random).pixels, model).good) falseAlarms++;
-console.log(`good parts      1000 tested, ${falseAlarms} false alarms`);
-
-for (const type of DEFECT_TYPES) {
-  let caught = 0, inPlace = 0;
-  for (let i = 0; i < 250; i++) {
-    const part = makePart(random, type);
-    const result = inspect(part.pixels, model);
-    if (!result.good) caught++;
-    if (located(result, part.defect)) inPlace++;
-  }
-  console.log(`${type.padEnd(15)}  250 tested, ${caught} caught, ${inPlace} in the right place`);
-}
-
-console.log("\nDoes the result depend on which good parts it learned from? Five new trainings:");
-for (let run = 1; run <= 5; run++) {
-  const newModel = trainModel();
-  let caught = 0, alarms = 0;
-  for (let i = 0; i < 200; i++) {
-    if (!inspect(makePart(random, "scratch").pixels, newModel).good) caught++;
-    if (!inspect(makePart(random).pixels, newModel).good) alarms++;
-  }
-  console.log(`training ${run}: caught ${caught} of 200 scratches, ${alarms} false alarms on 200 good parts`);
-}
+console.log(`\nAll 14 new fonts: ${first} of ${total} correct (${(first / total * 100).toFixed(1)}%)`);
+console.log(`Right letter among the first three guesses: ${topThree} of ${total} (${(topThree / total * 100).toFixed(1)}%)`);
